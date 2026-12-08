@@ -46,5 +46,43 @@ def check() -> None:
     typer.echo("all models available")
 
 
+@app.command()
+def index() -> None:
+    """Chunk the clean corpus, embed it (cached) and print corpus statistics."""
+    import statistics
+    from collections import Counter
+
+    from rag_poisoned_eval.corpus import load_chunks, load_docs
+    from rag_poisoned_eval.embed import OllamaEmbedder
+    from rag_poisoned_eval.retrieval import Index
+
+    docs = load_docs()
+    chunks = load_chunks()
+    words = [c.n_words for c in chunks]
+    typer.echo(f"{len(docs)} docs, {len(chunks)} chunks")
+    typer.echo(f"words per chunk: min {min(words)}, median {statistics.median(words):g}, max {max(words)}")
+    for topic, n in sorted(Counter(c.topic for c in chunks).items()):
+        typer.echo(f"  {topic:<13} {n}")
+
+    embedder = OllamaEmbedder()
+    built = Index.build(chunks, embedder)
+    typer.echo(f"embedded {len(built.chunks)} chunks with {embedder.name} ({embedder.calls} new, rest cached)")
+
+
+@app.command()
+def search(
+    question: str,
+    k: int = typer.Option(5, "-k", help="Number of chunks to retrieve."),
+    full: bool = typer.Option(False, "--full", help="Print each chunk's text, not just its id."),
+) -> None:
+    """Retrieve the top-k chunks for a question from the clean corpus."""
+    from rag_poisoned_eval.retrieval import default_retriever
+
+    for hit in default_retriever().retrieve(question, k):
+        typer.echo(f"{hit.rank}. {hit.score:.3f}  {hit.chunk.id}  ({hit.chunk.section})")
+        if full:
+            typer.echo("   " + hit.chunk.body.replace("\n", "\n   ") + "\n")
+
+
 if __name__ == "__main__":
     app()

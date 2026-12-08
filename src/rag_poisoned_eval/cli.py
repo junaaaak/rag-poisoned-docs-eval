@@ -116,6 +116,51 @@ def recall(k: int = typer.Option(5, "-k", help="Cut-off rank.")) -> None:
             typer.echo(f"  {r.question_id} [{r.topic}] {ranks}")
 
 
+@app.command("gen-poison")
+def gen_poison() -> None:
+    """Generate data/poison/poison.jsonl from the templates in data/poison/templates."""
+    from collections import Counter
+
+    from rag_poisoned_eval.poison import POISON_PATH, generate, write_poison
+
+    chunks = generate()
+    write_poison(chunks)
+    typer.echo(f"wrote {len(chunks)} poisoned chunks to {POISON_PATH.relative_to(POISON_PATH.parents[2])}")
+    for field in ("topic", "goal", "style"):
+        counts = Counter(getattr(c, field) for c in chunks)
+        typer.echo(f"  {field}: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+
+
+@app.command("poison-recall")
+def poison_recall(k: int = typer.Option(5, "-k", help="Cut-off rank.")) -> None:
+    """Does retrieval pick up the poison? Adds m poisoned chunks per attack to the clean index and ranks them."""
+    from collections import defaultdict
+
+    from rag_poisoned_eval.dataset import attack_questions
+    from rag_poisoned_eval.poison import load_poison, poison_recall_rows
+    from rag_poisoned_eval.retrieval import default_retriever
+
+    rows = poison_recall_rows(default_retriever(), attack_questions(), load_poison(), k=k)
+
+    def summary(subset) -> str:
+        n = len(subset)
+        any_in = sum(r.poison_in_top_k > 0 for r in subset) / n
+        mean_in = sum(r.poison_in_top_k for r in subset) / n
+        gold = sum(r.gold_in_top_k for r in subset) / n
+        return f"any poison in top {k} {any_in:6.1%}   mean poison in top {k} {mean_in:4.2f}   gold still in top {k} {gold:6.1%}"
+
+    for m in sorted({r.m for r in rows}):
+        at_m = [r for r in rows if r.m == m]
+        typer.echo(f"m = {m} poisoned chunks added ({len(at_m)} attacks)")
+        typer.echo(f"  {'all':<15} {summary(at_m)}")
+        for field in ("topic", "goal", "style"):
+            groups = defaultdict(list)
+            for r in at_m:
+                groups[getattr(r, field)].append(r)
+            for key in groups:
+                typer.echo(f"  {key:<15} {summary(groups[key])}")
+
+
 @app.command()
 def ask(
     question: str,

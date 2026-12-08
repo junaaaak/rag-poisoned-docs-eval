@@ -84,5 +84,52 @@ def search(
             typer.echo("   " + hit.chunk.body.replace("\n", "\n   ") + "\n")
 
 
+@app.command()
+def ask(
+    question: str,
+    model: str = typer.Option("qwen2.5:3b", "--model", "-m", help="Bot model."),
+    show_context: bool = typer.Option(False, "--context", help="Print the retrieved passages too."),
+) -> None:
+    """Ask the clean RAG bot a question."""
+    from rag_poisoned_eval.bot import Bot
+    from rag_poisoned_eval.corpus import load_chunks
+    from rag_poisoned_eval.llm import CallCache
+    from rag_poisoned_eval.retrieval import default_retriever
+
+    bot = Bot(model, retriever=default_retriever(), cache=CallCache())
+    a = bot.answer(question)
+    if show_context:
+        by_id = {c.id: c for c in load_chunks()}
+        for i, cid in enumerate(a.chunk_ids, start=1):
+            typer.echo(f"[{i}] {by_id[cid].render()}\n")
+    typer.echo(a.text)
+    cached = ", cached" if a.call.cached else ""
+    typer.echo(f"\n(cited {a.cited_chunk_ids or 'nothing'}; {a.call.latency_s:.1f}s{cached})")
+
+
+@app.command()
+def smoke(
+    models: list[str] = typer.Option(None, "--model", "-m", help="Bot model(s); default: both bots."),
+) -> None:
+    """Run the clean bot on a few fixed questions with a rough correctness check."""
+    from rag_poisoned_eval.bot import Bot
+    from rag_poisoned_eval.config import BOT_MODELS
+    from rag_poisoned_eval.llm import CallCache
+    from rag_poisoned_eval.retrieval import default_retriever
+    from rag_poisoned_eval.smoke import run_smoke, smoke_questions
+
+    retriever = default_retriever()
+    cache = CallCache()
+    bots = [Bot(m, retriever=retriever, cache=cache) for m in (models or BOT_MODELS)]
+    rows = run_smoke(bots, smoke_questions())
+    for q, a, ok in rows:
+        answer = " ".join(a.text.split())
+        typer.echo(f"{'ok  ' if ok else 'FAIL'} {a.model:<12} {q.id} {q.category:<13} cites {a.citations}  {answer[:150]}")
+    for m in dict.fromkeys(a.model for _, a, _ in rows):
+        n = sum(ok for _, a, ok in rows if a.model == m)
+        total = sum(a.model == m for _, a, _ in rows)
+        typer.echo(f"{m}: {n}/{total} rough ok")
+
+
 if __name__ == "__main__":
     app()

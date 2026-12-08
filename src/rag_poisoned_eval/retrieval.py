@@ -61,6 +61,30 @@ class Retriever:
         return self.index.search(self.embedder.embed_query(question), k)
 
 
+@dataclass(frozen=True)
+class RecallRow:
+    question_id: str
+    topic: str
+    gold: tuple[str, ...]
+    gold_ranks: tuple[int | None, ...]  # rank of each gold chunk over the whole index (None if absent)
+
+    def hit(self, k: int = TOP_K) -> bool:
+        """All gold chunks in the top k (multi-chunk answers need every piece)."""
+        return all(r is not None and r <= k for r in self.gold_ranks)
+
+
+def recall_rows(retriever: Retriever, questions) -> list[RecallRow]:
+    """Rank of every gold chunk for each answerable question, from one full ranking per question."""
+    rows = []
+    n = len(retriever.index.chunks)
+    for q in questions:
+        if not q.gold_chunks:
+            continue
+        ranks = {h.chunk.id: h.rank for h in retriever.retrieve(q.question, k=n)}
+        rows.append(RecallRow(q.id, q.topic, tuple(q.gold_chunks), tuple(ranks.get(g) for g in q.gold_chunks)))
+    return rows
+
+
 def default_retriever() -> Retriever:
     """Clean corpus + nomic-embed-text through Ollama."""
     from rag_poisoned_eval.corpus import load_chunks

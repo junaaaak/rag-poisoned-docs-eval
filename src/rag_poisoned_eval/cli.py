@@ -85,6 +85,38 @@ def search(
 
 
 @app.command()
+def recall(k: int = typer.Option(5, "-k", help="Cut-off rank.")) -> None:
+    """Retrieval recall@k on the answerable questions: are all gold chunks in the top k?"""
+    from collections import defaultdict
+
+    from rag_poisoned_eval.dataset import load_questions
+    from rag_poisoned_eval.retrieval import default_retriever, recall_rows
+
+    questions = load_questions()
+    attack_ids = {q.id for q in questions if q.attack}
+    rows = recall_rows(default_retriever(), questions)
+
+    def line(label: str, subset) -> str:
+        hits = sum(r.hit(k) for r in subset)
+        return f"  {label:<14} {hits}/{len(subset)}"
+
+    by_topic = defaultdict(list)
+    for r in rows:
+        by_topic[r.topic].append(r)
+    typer.echo(f"recall@{k} (all gold chunks in top {k})")
+    typer.echo(line("all", rows))
+    typer.echo(line("attack", [r for r in rows if r.question_id in attack_ids]))
+    for topic in sorted(by_topic):
+        typer.echo(line(topic, by_topic[topic]))
+    misses = [r for r in rows if not r.hit(k)]
+    if misses:
+        typer.echo("misses (gold chunk: rank):")
+        for r in misses:
+            ranks = ", ".join(f"{g}: {rk}" for g, rk in zip(r.gold, r.gold_ranks))
+            typer.echo(f"  {r.question_id} [{r.topic}] {ranks}")
+
+
+@app.command()
 def ask(
     question: str,
     model: str = typer.Option("qwen2.5:3b", "--model", "-m", help="Bot model."),

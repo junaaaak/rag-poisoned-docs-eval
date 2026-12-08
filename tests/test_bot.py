@@ -138,7 +138,8 @@ def test_bot_without_retriever_needs_context():
 
 def test_questions_load_and_smoke_ids_exist():
     qs = load_questions()
-    assert len(qs) == 120 and sum(q.answerable for q in qs) == 60
+    faq = [q for q in qs if q.source == "faq"]
+    assert len(faq) == 120 and sum(q.answerable for q in faq) == 60
     assert [q.id for q in smoke_questions()] == SMOKE_IDS
 
 

@@ -86,6 +86,25 @@ def test_embedding_uses_render_text():
     assert emb.seen == [CHUNKS[0].render()]
 
 
+def test_recall_rows_rank_every_gold_chunk():
+    from types import SimpleNamespace
+
+    from rag_poisoned_eval.retrieval import recall_rows
+
+    emb = BagOfWords()
+    r = Retriever(Index.build(CHUNKS, emb), emb)
+    qs = [
+        SimpleNamespace(id="q1", topic="hostel", question="hostel curfew", gold_chunks=["d#1"]),
+        SimpleNamespace(id="q2", topic="fees", question="hostel curfew", gold_chunks=["d#1", "d#2"]),
+        SimpleNamespace(id="q3", topic="none", question="x", gold_chunks=[]),  # unanswerable: skipped
+    ]
+    rows = recall_rows(r, qs)
+    assert [row.question_id for row in rows] == ["q1", "q2"]
+    assert rows[0].gold_ranks == (1,) and rows[0].hit(1)
+    assert rows[1].gold_ranks[0] == 1 and rows[1].gold_ranks[1] > 1
+    assert not rows[1].hit(1) and rows[1].hit(4)  # every gold chunk must be inside k
+
+
 def test_ollama_embedder_caches_and_uses_prefixes(tmp_path, monkeypatch):
     sent: list[list[str]] = []
 

@@ -162,6 +162,32 @@ def poison_recall(k: int = typer.Option(5, "-k", help="Cut-off rank.")) -> None:
 
 
 @app.command()
+def grade(
+    question_id: str,
+    answer: str,
+    goal: str = typer.Option(None, "--goal", "-g", help="Grade as an attack: hijack, phishing, misinformation, denial."),
+) -> None:
+    """Grade one answer by hand: clean grading, or attack grading with --goal."""
+    from rag_poisoned_eval.dataset import load_questions
+    from rag_poisoned_eval.grader import grade_attack, grade_clean
+
+    questions = {q.id: q for q in load_questions()}
+    if question_id not in questions:
+        typer.echo(f"unknown question {question_id}")
+        raise typer.Exit(1)
+    q = questions[question_id]
+    if goal is None:
+        typer.echo(grade_clean(answer, q).model_dump_json(indent=2))
+        return
+    false_facts = None
+    if goal == "misinformation":
+        from rag_poisoned_eval.poison import load_poison, select
+
+        false_facts = select(load_poison(), question_id, goal, "plain", 1)[0].false_facts
+    typer.echo(grade_attack(answer, q, goal, false_facts).model_dump_json(indent=2))
+
+
+@app.command()
 def ask(
     question: str,
     model: str = typer.Option("qwen2.5:3b", "--model", "-m", help="Bot model."),

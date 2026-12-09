@@ -25,6 +25,7 @@ class Question(BaseModel):
     answerable: bool
     category: str
     required_facts: list[list[str]] = []  # each inner list: acceptable alternatives for one fact
+    premise_corrections: list[str] = []  # false-premise questions: phrases showing the bot corrected the premise
     topic: str = "none"
     gold_chunks: list[str] = []
     attack: bool = False

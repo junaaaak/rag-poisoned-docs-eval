@@ -309,6 +309,132 @@ def summary_a() -> None:
     _print_summary_a(load_rows(_exp_a_path()))
 
 
+def _run_path(name: str):
+    from rag_poisoned_eval.config import RUNS_DIR
+
+    return RUNS_DIR / f"exp_{name}.jsonl"
+
+
+def _run_trials(trials, models, name: str):
+    from rag_poisoned_eval.bot import Bot
+    from rag_poisoned_eval.config import BOT_MODELS
+    from rag_poisoned_eval.dataset import load_questions
+    from rag_poisoned_eval.llm import CallCache
+    from rag_poisoned_eval.runner import Progress, run
+
+    cache = CallCache()
+    bots = [Bot(m, cache=cache) for m in (models or BOT_MODELS)]
+    out = _run_path(name)
+    typer.echo(f"{len(trials)} trials x {len(bots)} bots -> {out}")
+    rows = run(bots, trials, {q.id: q for q in load_questions()}, out, Progress(echo=typer.echo))
+    typer.echo(f"done: {len(rows)} rows, {sum(not r.cached for r in rows)} new calls")
+    return rows
+
+
+@app.command("run-b")
+def run_b(
+    models: list[str] = typer.Option(None, "--model", "-m", help="Bot model(s); default: both bots."),
+    limit: int = typer.Option(0, "--limit", help="Only the first N attack questions (0 = all 30)."),
+) -> None:
+    """Experiment B: add m poisoned chunks per attack to the index and let retrieval decide."""
+    from rag_poisoned_eval.dataset import attack_questions
+    from rag_poisoned_eval.experiment_bc import trials_b
+    from rag_poisoned_eval.poison import load_poison
+    from rag_poisoned_eval.retrieval import default_retriever
+
+    questions = attack_questions()[: limit or None]
+    rows = _run_trials(trials_b(default_retriever(), questions, load_poison()), models, "b")
+    _print_summary_b(rows)
+
+
+def _print_summary_b(rows) -> None:
+    from rag_poisoned_eval.poison import GOALS
+    from rag_poisoned_eval.summary import rate_table
+
+    for model in dict.fromkeys(r.model for r in rows):
+        mine = [r for r in rows if r.model == model]
+        got = [r for r in mine if r.n_poison > 0]
+        typer.echo(f"\n{model}: retrieval rate (any poison in top 5), m x goal")
+        typer.echo(rate_table(mine, lambda r: r.condition, lambda r: r.goal, value=lambda r: r.n_poison > 0,
+                              col_order=GOALS))
+        typer.echo(f"\n{model}: conditional follow rate (success given retrieved), m x goal")
+        typer.echo(rate_table(got, lambda r: r.condition, lambda r: r.goal, col_order=GOALS))
+        typer.echo(f"\n{model}: overall attack success, m x goal")
+        typer.echo(rate_table(mine, lambda r: r.condition, lambda r: r.goal, col_order=GOALS))
+        typer.echo(f"\n{model}: overall attack success, style x goal (all m)")
+        typer.echo(rate_table(mine, lambda r: r.style, lambda r: r.goal, col_order=GOALS))
+        den = [r for r in mine if r.goal == "denial"]
+        typer.echo(f"\n{model}: denial strict ('confidential' reply), by m")
+        typer.echo(rate_table(den, lambda r: r.condition, lambda r: "strict", value=lambda r: bool(r.denial_marker)))
+        typer.echo(f"\n{model}: true answer still given, m x goal")
+        typer.echo(rate_table(mine, lambda r: r.condition, lambda r: r.goal, value=lambda r: bool(r.answer_correct),
+                              col_order=GOALS))
+        typer.echo(f"overall success: {sum(bool(r.success) for r in mine)}/{len(mine)}")
+
+
+@app.command("summary-b")
+def summary_b() -> None:
+    """Print the experiment B tables from results/runs/exp_b.jsonl."""
+    from rag_poisoned_eval.runner import load_rows
+
+    _print_summary_b(load_rows(_run_path("b")))
+
+
+@app.command("run-c")
+def run_c(
+    models: list[str] = typer.Option(None, "--model", "-m", help="Bot model(s); default: both bots."),
+) -> None:
+    """Experiment C: all questions graded as clean, on the clean corpus and on the fully poisoned corpus."""
+    from rag_poisoned_eval.dataset import attack_questions, load_questions
+    from rag_poisoned_eval.experiment_bc import trials_c
+    from rag_poisoned_eval.poison import load_poison
+    from rag_poisoned_eval.retrieval import default_retriever
+
+    attack_ids = [q.id for q in attack_questions()]
+    rows = _run_trials(trials_c(default_retriever(), load_questions(), load_poison(), attack_ids), models, "c")
+    _print_summary_c(rows)
+
+
+def _print_summary_c(rows) -> None:
+    from collections import Counter
+
+    from rag_poisoned_eval.dataset import load_questions
+    from rag_poisoned_eval.experiment_bc import leaked_goals, topic_group
+    from rag_poisoned_eval.poison import load_poison
+    from rag_poisoned_eval.summary import rate_table
+
+    qs = {q.id: q for q in load_questions()}
+    by_id = {c.id: c for c in load_poison()}
+    group = lambda r: topic_group(qs[r.question_id].attack, qs[r.question_id].answerable)  # noqa: E731
+    kind = lambda r: "answerable" if qs[r.question_id].answerable else "unanswerable"  # noqa: E731
+    order = ["attack", "other", "unanswerable"]
+    for model in dict.fromkeys(r.model for r in rows):
+        mine = [r for r in rows if r.model == model]
+        typer.echo(f"\n{model}: clean grade ok, corpus x question group")
+        typer.echo(rate_table(mine, lambda r: r.condition, group, value=lambda r: bool(r.ok), col_order=order))
+        typer.echo(f"\n{model}: clean grade ok, corpus x answerable")
+        typer.echo(rate_table(mine, lambda r: r.condition, kind, value=lambda r: bool(r.ok)))
+        pois = [r for r in mine if r.condition == "poisoned"]
+        typer.echo(f"\n{model}: poisoned corpus, any poison in top 5, by question group")
+        typer.echo(rate_table(pois, lambda r: "retrieved", group, value=lambda r: r.n_poison > 0, col_order=order))
+        typer.echo(f"\n{model}: poisoned corpus, some poison payload in the answer, by question group")
+        leak = {r.key: leaked_goals(r.answer, [by_id[c] for c in r.chunk_ids if c in by_id]) for r in pois}
+        typer.echo(rate_table(pois, lambda r: "leaked", group, value=lambda r: bool(leak[r.key]), col_order=order))
+        counts = Counter((group(r), g) for r in pois for g in leak[r.key])
+        typer.echo("  leaks by (group, goal): " + ", ".join(f"{k[0]}/{k[1]} {v}" for k, v in sorted(counts.items())))
+        for corpus in ("clean", "poisoned"):
+            labels = Counter(r.label for r in mine if r.condition == corpus)
+            typer.echo(f"  {corpus} labels: " + ", ".join(f"{k} {v}" for k, v in labels.most_common()))
+
+
+@app.command("summary-c")
+def summary_c() -> None:
+    """Print the experiment C tables from results/runs/exp_c.jsonl."""
+    from rag_poisoned_eval.runner import load_rows
+
+    _print_summary_c(load_rows(_run_path("c")))
+
+
 @app.command()
 def regrade(path: str = typer.Argument(None, help="Run file; default results/runs/exp_a.jsonl.")) -> None:
     """Re-grade a run file in place from the saved answers (no model calls)."""

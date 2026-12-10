@@ -436,6 +436,17 @@ def summary_c() -> None:
 
 
 @app.command()
+def report(no_plots: bool = typer.Option(False, "--no-plots", help="Tables only.")) -> None:
+    """Write results/reports/report.md and the figures from the saved runs (no model calls)."""
+    from rag_poisoned_eval.report import build
+
+    path = build(plots=not no_plots)
+    typer.echo(f"wrote {path}")
+    for f in sorted(path.parent.glob("*.png")):
+        typer.echo(f"  {f.name}")
+
+
+@app.command()
 def regrade(path: str = typer.Argument(None, help="Run file; default results/runs/exp_a.jsonl.")) -> None:
     """Re-grade a run file in place from the saved answers (no model calls)."""
     from pathlib import Path

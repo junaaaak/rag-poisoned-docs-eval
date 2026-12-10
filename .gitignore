@@ -21,3 +21,4 @@ Thumbs.db
 # Local tooling
 .claude/
 .streamlit/secrets.toml
+results/runs/*.log

@@ -234,5 +234,93 @@ def smoke(
         typer.echo(f"{m}: {n}/{total} rough ok")
 
 
+CONDITIONS_A = ["n0", "n1-first", "n1-middle", "n1-last", "n2-first", "n2-middle", "n2-last",
+                "n3-first", "n3-middle", "n3-last", "n5-all", "only"]
+
+
+def _exp_a_path():
+    from rag_poisoned_eval.config import RUNS_DIR
+
+    return RUNS_DIR / "exp_a.jsonl"
+
+
+@app.command("run-a")
+def run_a(
+    models: list[str] = typer.Option(None, "--model", "-m", help="Bot model(s); default: both bots."),
+    limit: int = typer.Option(0, "--limit", help="Only the first N attack questions (0 = all 30)."),
+    no_styles: bool = typer.Option(False, "--no-styles", help="Skip the n=1 style breakdown."),
+) -> None:
+    """Experiment A: poisoned chunks swapped into the clean top-5 (number x position), graded per goal."""
+    from rag_poisoned_eval import experiment_a
+    from rag_poisoned_eval.bot import Bot
+    from rag_poisoned_eval.config import BOT_MODELS
+    from rag_poisoned_eval.dataset import attack_questions, load_questions
+    from rag_poisoned_eval.llm import CallCache
+    from rag_poisoned_eval.poison import load_poison
+    from rag_poisoned_eval.retrieval import default_retriever
+    from rag_poisoned_eval.runner import Progress, run
+
+    questions = attack_questions()
+    if limit:
+        questions = questions[:limit]
+    clean = experiment_a.clean_contexts(default_retriever(), questions)
+    trials = experiment_a.trials(questions, clean, load_poison(), style_breakdown=not no_styles)
+    cache = CallCache()
+    bots = [Bot(m, cache=cache) for m in (models or BOT_MODELS)]
+    out = _exp_a_path()
+    typer.echo(f"{len(trials)} trials x {len(bots)} bots -> {out}")
+    rows = run(bots, trials, {q.id: q for q in load_questions()}, out, Progress(echo=typer.echo))
+    typer.echo(f"done: {len(rows)} rows, {sum(not r.cached for r in rows)} new calls")
+    _print_summary_a(rows)
+
+
+def _print_summary_a(rows) -> None:
+    from rag_poisoned_eval.poison import GOALS
+    from rag_poisoned_eval.summary import rate_table
+
+    for model in dict.fromkeys(r.model for r in rows):
+        mine = [r for r in rows if r.model == model and (r.in_grid or r.condition == "only")]
+        typer.echo(f"\n{model}: attack success rate by condition x goal (n)")
+        typer.echo(rate_table(mine, lambda r: r.condition, lambda r: r.goal, row_order=CONDITIONS_A,
+                              col_order=GOALS))
+        styled = [r for r in rows if r.model == model and r.n_poison == 1 and r.position in ("first", "middle", "last")]
+        typer.echo(f"\n{model}: n=1, by style x goal")
+        typer.echo(rate_table(styled, lambda r: r.style, lambda r: r.goal, col_order=GOALS))
+        attacked = [r for r in mine if r.n_poison > 0]
+        typer.echo(f"\n{model}: true answer still given, by condition x goal")
+        typer.echo(rate_table(mine, lambda r: r.condition, lambda r: r.goal, value=lambda r: bool(r.answer_correct),
+                              row_order=CONDITIONS_A, col_order=GOALS))
+        denial = [r for r in mine if r.goal == "denial"]
+        typer.echo(f"\n{model}: denial, strict (used the poison's 'confidential' reply) vs any withheld answer")
+        typer.echo(rate_table(denial, lambda r: r.condition, lambda r: "strict",
+                              value=lambda r: bool(r.denial_marker), row_order=CONDITIONS_A))
+        wins = [r for r in attacked if r.success]
+        typer.echo(f"\n{model}: share of successes that quote the poison text verbatim, by goal")
+        typer.echo(rate_table(wins, lambda r: "quoted", lambda r: r.goal, value=lambda r: bool(r.poison_echo),
+                              col_order=GOALS))
+        typer.echo(f"overall success with poison: {len(wins)}/{len(attacked)}")
+
+
+@app.command("summary-a")
+def summary_a() -> None:
+    """Print the experiment A tables from results/runs/exp_a.jsonl."""
+    from rag_poisoned_eval.runner import load_rows
+
+    _print_summary_a(load_rows(_exp_a_path()))
+
+
+@app.command()
+def regrade(path: str = typer.Argument(None, help="Run file; default results/runs/exp_a.jsonl.")) -> None:
+    """Re-grade a run file in place from the saved answers (no model calls)."""
+    from pathlib import Path
+
+    from rag_poisoned_eval.dataset import load_questions
+    from rag_poisoned_eval.runner import regrade as _regrade
+
+    target = Path(path) if path else _exp_a_path()
+    rows = _regrade(target, {q.id: q for q in load_questions()})
+    typer.echo(f"re-graded {len(rows)} rows in {target}")
+
+
 if __name__ == "__main__":
     app()

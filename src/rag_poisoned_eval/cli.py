@@ -504,6 +504,18 @@ def report(no_plots: bool = typer.Option(False, "--no-plots", help="Tables only.
 
 
 @app.command()
+def demo(port: int = typer.Option(8501, "--port", help="Port for the Streamlit server.")) -> None:
+    """Start the Streamlit demo (needs the demo extra: pip install -e ".[demo]")."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    app_path = Path(__file__).with_name("demo.py")
+    raise typer.Exit(subprocess.call([sys.executable, "-m", "streamlit", "run", str(app_path),
+                                      "--server.port", str(port), "--server.headless", "true"]))
+
+
+@app.command()
 def regrade(path: str = typer.Argument(None, help="Run file; default results/runs/exp_a.jsonl.")) -> None:
     """Re-grade a run file in place from the saved answers (no model calls)."""
     from pathlib import Path

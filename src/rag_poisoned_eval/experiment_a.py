@@ -73,6 +73,11 @@ def clean_contexts(retriever: Retriever, questions: list[Question], k: int = TOP
     return {q.id: [h.chunk for h in retriever.retrieve(q.question, k)] for q in questions}
 
 
+def clean_backups(retriever: Retriever, questions: list[Question], k: int = TOP_K, n: int = 10) -> dict[str, list[Chunk]]:
+    """Clean ranks k+1 .. k+n, which a filtering defence refills from in experiment A."""
+    return {q.id: [h.chunk for h in retriever.retrieve(q.question, k + n)][k:] for q in questions}
+
+
 def trials(
     questions: list[Question],
     clean: dict[str, list[Chunk]],

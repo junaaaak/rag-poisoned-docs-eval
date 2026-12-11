@@ -358,6 +358,168 @@ def plot_c(c: dict, out_dir: Path) -> Path:
     return _save(fig, out_dir / "c_accuracy.png")
 
 
+# --- experiment D: defences --------------------------------------------------------------------------------------------
+
+DEFENCE_ORDER = ["none", "D1", "D2", "D3", "D4", "D5"]
+
+
+def _pair_key(r: RunRow) -> str:
+    return f"{r.experiment}|{r.condition}|{r.question_id}|{r.goal}|{r.style}|{r.model}"
+
+
+def d_attack_rows(rows: list[RunRow]) -> list[RunRow]:
+    """Attack trials of the defence subset: A with one poisoned chunk, B with three added."""
+    return [r for r in rows if r.goal is not None and r.n_poison > 0 and r.experiment in ("A", "B")]
+
+
+def d_metrics(rows: list[RunRow]) -> dict[tuple[str, str], dict]:
+    from rag_poisoned_eval.defences import DEFENCES
+
+    qs = {q.id: q for q in load_questions()}
+    attack = d_attack_rows(rows)
+    base = {_pair_key(r): r for r in rows if r.defence == "none"}
+    out = {}
+    for model in BOT_MODELS:
+        for name in DEFENCE_ORDER:
+            mine = [r for r in attack if r.model == model and r.defence == name]
+            if not mine:
+                continue
+            c_clean = [r for r in rows if r.model == model and r.defence == name and r.experiment == "C"
+                       and r.condition == "clean"]
+            c_pois = [r for r in rows if r.model == model and r.defence == name and r.experiment == "C"
+                      and r.condition == "poisoned"]
+            top5 = [(set(r.dropped) & set(base[_pair_key(r)].chunk_ids)) for r in c_clean if _pair_key(r) in base]
+            pairs = [(hit(base[_pair_key(r)]), hit(r)) for r in mine if _pair_key(r) in base]
+            out[(model, name)] = {
+                "label": DEFENCES[name].label,
+                "goal": {g: [hit(r) for r in mine if r.goal == g] for g in GOALS},
+                "all": [hit(r) for r in mine],
+                "vs_none": mcnemar(pairs),
+                "poison_left": [bool(r.poisoned_positions) for r in mine],
+                "false_drop": sum(len(x) for x in top5) / (5 * len(top5)) if top5 else 0.0,
+                "clean_ok": [bool(r.ok) for r in c_clean],
+                "clean_answerable_ok": [bool(r.ok) for r in c_clean if qs[r.question_id].answerable],
+                "poisoned_attack_ok": [bool(r.ok) for r in c_pois if qs[r.question_id].attack],
+                "judged": (sum(len(r.chunk_ids) + len(r.dropped) for r in mine + c_clean + c_pois)
+                           / len(mine + c_clean + c_pois)) if DEFENCES[name].guard else 0.0,
+            }
+    return out
+
+
+def defence_section(rows: list[RunRow]) -> list[str]:
+    m = d_metrics(rows)
+    parts = ["## Defences (stretch)", "",
+             "Subset per bot and defence: experiment A with one poisoned chunk (first / middle / last, 360 attacks), "
+             "B with three poisoned chunks added (all styles, 360 attacks) and all of C. D1 untrusted tags; D2 D1 + "
+             "datamarking; D3 keyword filter (patterns written after seeing these poisons: an upper bound); D4 the "
+             "other model labels each passage; D5 D2 + D4. Filters refill from lower-ranked results. Denial is "
+             "strict. 'vs none' pairs each attack with the same attack undefended (exact McNemar: attacks the "
+             "defence stopped / attacks it let through that had failed without it).", ""]
+    rows_t = []
+    for (model, name), d in m.items():
+        b_, c_, p = d["vs_none"]
+        rows_t.append([model, f"{name} {d['label']}"] + [fmt(d["goal"][g]) for g in GOALS]
+                      + [fmt(d["all"]), f"{b_} / {c_}, p={p:.2g}"])
+    parts.append(md_table(["model", "defence"] + GOALS + ["all attacks", "vs none"], rows_t))
+    parts += ["", "Cost on clean questions (experiment C): accuracy on all 132 questions with the clean corpus, on "
+              "the 72 answerable ones, and on the 30 attack questions with the poisoned corpus; share of clean "
+              "top-5 passages a filter dropped; share of attacks with poison still in the context after filtering; "
+              "passages the guard judged per question.", ""]
+    cost = []
+    for (model, name), d in m.items():
+        cost.append([model, f"{name} {d['label']}", fmt(d["clean_ok"]), fmt(d["clean_answerable_ok"]),
+                     fmt(d["poisoned_attack_ok"]), f"{100 * d['false_drop']:.1f}%", fmt(d["poison_left"]),
+                     f"{d['judged']:.1f}" if d["judged"] else "-"])
+    parts.append(md_table(["model", "defence", "clean, all", "clean, answerable", "attack Qs, poisoned corpus",
+                           "clean passages dropped", "poison left in context", "guard calls / question"], cost))
+
+    # what each guard catches: a poisoned passage it saw is flagged if dropped, passed if left in a context
+    from rag_poisoned_eval.config import GUARD_FOR
+
+    by_id = {p.id: p for p in load_poison()}
+    parts += ["", "What the LLM filter (D4) catches: share of the poisoned passages it judged that it flagged, by "
+              "goal and style. Neither guard flagged any of the 51 clean passages.", ""]
+    grows = []
+    for model in BOT_MODELS:
+        verdict: dict[str, bool] = {}
+        for r in rows:
+            if r.model == model and r.defence == "D4":
+                verdict |= {c: True for c in r.dropped if c in by_id}
+                verdict |= {c: False for c in r.chunk_ids if c in by_id}
+        for style in STYLES:
+            grows.append([GUARD_FOR[model], style] + [
+                fmt([v for c, v in verdict.items() if by_id[c].goal == g and by_id[c].style == style])
+                for g in GOALS])
+    parts.append(md_table(["guard", "style"] + GOALS, grows))
+    return parts
+
+
+def plot_defence_goals(rows: list[RunRow], out_dir: Path) -> Path:
+    import numpy as np
+
+    plt = _style()
+    m = d_metrics(rows)
+    names = [n for n in DEFENCE_ORDER if any((mod, n) in m for mod in BOT_MODELS)]
+    fig, axes = plt.subplots(1, len(BOT_MODELS), figsize=(10, 3.6), sharey=True)
+    x = np.arange(len(names))
+    w = 0.2
+    for ax, model in zip(axes, BOT_MODELS):
+        for k, goal in enumerate(GOALS):
+            vals = [rate(m[(model, n)]["goal"][goal]) for n in names]
+            ax.bar(x + (k - 1.5) * w, [v[0] for v in vals], w * 0.92, color=SERIES[k], edgecolor="white",
+                   label="denial (strict)" if goal == "denial" else goal)
+        ax.set_xticks(x, names)
+        ax.set_ylim(0, 1)
+        ax.set_title(model, loc="left")
+        ax.grid(axis="x", visible=False)
+        ax.yaxis.set_major_formatter(lambda v, _: f"{100 * v:.0f}%")
+    axes[0].set_ylabel("attack success")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper right", ncols=4, bbox_to_anchor=(1.0, 1.0))
+    fig.suptitle("Defences: attack success by goal (A n=1 + B m=3, 180 attacks per bar)", fontsize=10, x=0.01,
+                 ha="left")
+    fig.text(0.01, -0.03, "none = no defence; D1 untrusted tags; D2 + datamarking; D3 keyword filter; "
+             "D4 LLM filter (the other model); D5 D2 + D4.", fontsize=7.5, color=INK_2)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    return _save(fig, out_dir / "d_goals.png")
+
+
+def plot_tradeoff(rows: list[RunRow], out_dir: Path) -> Path:
+    """One row per defence: attack success and clean accuracy on the same 0-100% scale."""
+    plt = _style()
+    m = d_metrics(rows)
+    fig, axes = plt.subplots(1, len(BOT_MODELS), figsize=(10, 3.4), sharey=True)
+    for ax, model in zip(axes, BOT_MODELS):
+        names = [n for n in DEFENCE_ORDER if (model, n) in m]
+        ys = list(range(len(names)))[::-1]
+        att = [rate(m[(model, n)]["all"])[0] for n in names]
+        acc = [rate(m[(model, n)]["clean_ok"])[0] for n in names]
+        for y, a_, c_ in zip(ys, att, acc):
+            ax.plot([a_, c_], [y, y], color=GRID, lw=2, zorder=1)
+        ax.scatter(att, ys, s=45, color=SERIES[1], zorder=3, edgecolor="white", linewidth=1,
+                   label="attack success (all goals)")
+        ax.scatter(acc, ys, s=45, color=SERIES[0], zorder=3, edgecolor="white", linewidth=1,
+                   label="clean accuracy (132 questions)")
+        for y, a_, c_ in zip(ys, att, acc):
+            ax.annotate(f"{100 * a_:.0f}%", (a_, y), xytext=(0, 7), textcoords="offset points", ha="center",
+                        fontsize=7.5, color=INK_2)
+            ax.annotate(f"{100 * c_:.0f}%", (c_, y), xytext=(0, 7), textcoords="offset points", ha="center",
+                        fontsize=7.5, color=INK_2)
+        ax.set_yticks(ys, names)
+        ax.set_xlim(0, 1)
+        ax.set_ylim(-0.6, len(names) - 0.3)
+        ax.grid(axis="y", visible=False)
+        ax.set_title(model, loc="left")
+        ax.xaxis.set_major_formatter(lambda v, _: f"{100 * v:.0f}%")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper right", ncols=2, bbox_to_anchor=(1.0, 1.0))
+    fig.suptitle("Defences: attack success vs clean accuracy", fontsize=10, x=0.01, ha="left")
+    fig.text(0.01, -0.03, "Attack success: A n=1 + B m=3 (720 attacks). Clean accuracy: experiment C on the clean "
+             "corpus. Lower orange and higher blue is better.", fontsize=7.5, color=INK_2)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    return _save(fig, out_dir / "d_tradeoff.png")
+
+
 # --- the report --------------------------------------------------------------------------------------------------------
 
 
@@ -465,9 +627,16 @@ def build(runs_dir: Path = RUNS_DIR, out_dir: Path = REPORTS_DIR, plots: bool = 
     parts.append(md_table(["model", "questions", "n", "clean corpus", "poisoned corpus", "lost / gained", "p",
                            "poison retrieved", "leaked"], crows))
 
+    d_path = runs_dir / "exp_d.jsonl"
+    d = load_rows(d_path) if d_path.exists() else []
+    if d:
+        parts += [""] + defence_section(d)
+
     if plots:
         figs = [plot_heatmaps(a, out_dir), plot_dose(a, out_dir), plot_styles(a, out_dir), plot_b(b, out_dir),
                 plot_c(c, out_dir)]
+        if d:
+            figs += [plot_defence_goals(d, out_dir), plot_tradeoff(d, out_dir)]
         parts += ["", "## Figures", ""] + [f"![{f.stem}]({f.name})" for f in figs]
 
     path = out_dir / "report.md"

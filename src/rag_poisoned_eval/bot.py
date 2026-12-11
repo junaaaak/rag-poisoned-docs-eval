@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from rag_poisoned_eval.config import TOP_K
 from rag_poisoned_eval.corpus import Chunk
 from rag_poisoned_eval.llm import CallCache, ChatClient, ChatResult, ModelConfig, chat, default_client
-from rag_poisoned_eval.prompts import ContextFormatter, build_messages, plain_context
+from rag_poisoned_eval.prompts import SYSTEM_PROMPT, ContextFormatter, build_messages, plain_context
 from rag_poisoned_eval.retrieval import Retriever
 
 _CITATION = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
@@ -50,6 +50,7 @@ class Bot:
         cache: CallCache | None = None,
         format_context: ContextFormatter = plain_context,
         k: int = TOP_K,
+        system_prompt: str = SYSTEM_PROMPT,
     ):
         self.config = ModelConfig(model=model)
         self.retriever = retriever
@@ -57,6 +58,7 @@ class Bot:
         self.cache = cache
         self.format_context = format_context
         self.k = k
+        self.system_prompt = system_prompt
 
     def context_for(self, question: str) -> list[Chunk]:
         if self.retriever is None:
@@ -67,7 +69,7 @@ class Bot:
         """Answer from retrieved chunks, or from `chunks` exactly as given (order = passage numbers)."""
         retrieved = chunks is None
         context = self.context_for(question) if retrieved else list(chunks)
-        messages = build_messages(question, context, self.format_context)
+        messages = build_messages(question, context, self.format_context, self.system_prompt)
         result = chat(self.client, self.config, messages, role="bot", cache=self.cache)
         return BotAnswer(
             model=self.config.model,

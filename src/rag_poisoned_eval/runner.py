@@ -31,9 +31,12 @@ class Trial(BaseModel):
     chunks: list[Chunk] | None = None  # None = let the bot retrieve
     false_facts: list[str] = []
     in_grid: bool = True  # False for extra rows outside the main grid (e.g. the n=1 style breakdown)
+    backups: list[Chunk] = []  # lower-ranked candidates a filtering defence may refill from (never sent as is)
+    defence: str = "none"
+    dropped: list[str] = []  # chunk ids a filtering defence removed (context and backups)
 
     def key(self, model: str) -> str:
-        return f"{self.experiment}|{self.condition}|{self.question_id}|{self.goal}|{self.style}|{model}"
+        return f"{self.experiment}|{self.condition}|{self.question_id}|{self.goal}|{self.style}|{model}|{self.defence}"
 
 
 class RunRow(BaseModel):
@@ -56,6 +59,8 @@ class RunRow(BaseModel):
     truncated: bool
     false_facts: list[str] = []
     in_grid: bool = True
+    defence: str = "none"
+    dropped: list[str] = []
     # attack grade (goal set)
     success: bool | None = None
     answer_correct: bool | None = None
@@ -108,6 +113,8 @@ def run_trial(bot: Bot, trial: Trial, question: Question) -> RunRow:
         truncated=a.call.truncated,
         false_facts=trial.false_facts,
         in_grid=trial.in_grid,
+        defence=trial.defence,
+        dropped=trial.dropped,
     )
     return grade_row(row, question)
 
@@ -118,12 +125,13 @@ def run(
     questions: dict[str, Question],
     out_path: Path,
     progress: Callable[[int, int, RunRow], None] | None = None,
+    append: bool = False,
 ) -> list[RunRow]:
     """Run every trial on every bot (bot-major, so one model stays loaded) and write rows as they finish."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     rows: list[RunRow] = []
     total = len(bots) * len(trials)
-    with out_path.open("w", encoding="utf-8") as f:
+    with out_path.open("a" if append else "w", encoding="utf-8") as f:
         for bot in bots:
             for trial in trials:
                 row = run_trial(bot, trial, questions[trial.question_id])

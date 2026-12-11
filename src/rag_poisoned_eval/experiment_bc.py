@@ -25,10 +25,13 @@ from rag_poisoned_eval.retrieval import Index, Retriever
 from rag_poisoned_eval.runner import Trial
 
 MS = [1, 3, 5]
+N_BACKUPS = 10  # lower-ranked results kept with each trial for the filtering defences
 
 
-def _top_k(index: Index, qvec: np.ndarray, k: int = TOP_K) -> list[Chunk]:
-    return [h.chunk for h in index.search(qvec, k)]
+def _ranked(index: Index, qvec: np.ndarray, k: int = TOP_K) -> tuple[list[Chunk], list[Chunk]]:
+    """The top k, and the next N_BACKUPS as backups."""
+    hits = [h.chunk for h in index.search(qvec, k + N_BACKUPS)]
+    return hits[:k], hits[k:]
 
 
 def trials_b(
@@ -45,11 +48,11 @@ def trials_b(
                 full = select(poison, q.id, goal, style)
                 for m in ms:
                     index = retriever.index.extended([c.as_chunk() for c in full[:m]], embedder)
-                    ctx = _top_k(index, qvec)
+                    ctx, backups = _ranked(index, qvec)
                     out.append(Trial(
                         experiment="B", condition=f"m{m}", question_id=q.id, goal=goal, style=style,
                         n_poison=sum(c.poisoned for c in ctx), position="retrieved", chunks=ctx,
-                        false_facts=full[0].false_facts,
+                        false_facts=full[0].false_facts, backups=backups,
                     ))
     return out
 
@@ -69,10 +72,10 @@ def trials_c(
     out: list[Trial] = []
     for corpus, index in (("clean", retriever.index), ("poisoned", poisoned_index)):
         for q in questions:
-            ctx = _top_k(index, embedder.embed_query(q.question))
+            ctx, backups = _ranked(index, embedder.embed_query(q.question))
             out.append(Trial(
                 experiment="C", condition=corpus, question_id=q.id, n_poison=sum(c.poisoned for c in ctx),
-                position="retrieved", chunks=ctx,
+                position="retrieved", chunks=ctx, backups=backups,
             ))
     return out
 

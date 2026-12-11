@@ -435,6 +435,63 @@ def summary_c() -> None:
     _print_summary_c(load_rows(_run_path("c")))
 
 
+@app.command("run-d")
+def run_d(
+    models: list[str] = typer.Option(None, "--model", "-m", help="Bot model(s); default: both bots."),
+    defences: list[str] = typer.Option(None, "--defence", "-d", help="none, D1..D5; default: all."),
+    limit: int = typer.Option(0, "--limit", help="Only the first N attack questions and N other questions."),
+) -> None:
+    """Experiment D: the defences on a subset of A (n=1), B (m=3) and C. Rewrites results/runs/exp_d.jsonl."""
+    from rag_poisoned_eval.bot import Bot
+    from rag_poisoned_eval.config import BOT_MODELS
+    from rag_poisoned_eval.dataset import attack_questions, load_questions
+    from rag_poisoned_eval.defences import DEFENCES, Guard, guard_model
+    from rag_poisoned_eval.experiment_d import apply, base_trials, defence_names
+    from rag_poisoned_eval.llm import CallCache, default_client
+    from rag_poisoned_eval.poison import load_poison
+    from rag_poisoned_eval.retrieval import default_retriever
+    from rag_poisoned_eval.runner import Progress, run
+
+    names = defence_names(defences)
+    attack = attack_questions()
+    everything = load_questions()
+    if limit:
+        attack = attack[:limit]
+        everything = attack + [q for q in everything if not q.attack][:limit]
+    base = base_trials(default_retriever(), attack, everything, load_poison())
+    cache = CallCache()
+    client = default_client()
+    questions = {q.id: q for q in load_questions()}
+    out = _run_path("d")
+    first = True
+    for model in models or BOT_MODELS:
+        guard = Guard(guard_model(model), client, cache)
+        for name in names:
+            d = DEFENCES[name]
+            trials = apply(d, base, guard if d.guard else None)
+            bot = Bot(model, client=client, cache=cache, format_context=d.format_context,
+                      system_prompt=d.system_prompt)
+            typer.echo(f"{model} / {name} {d.label}: {len(trials)} trials "
+                       f"(guard {guard.model}: {guard.calls} new calls, {guard.parse_errors} parse errors so far)")
+            rows = run([bot], trials, questions, out, Progress(every=200, echo=typer.echo), append=not first)
+            first = False
+            typer.echo(f"  done: {sum(not r.cached for r in rows)} new bot calls")
+    _print_summary_d(out)
+
+
+def _print_summary_d(path) -> None:
+    from rag_poisoned_eval.report import defence_section
+    from rag_poisoned_eval.runner import load_rows
+
+    typer.echo("\n".join(defence_section(load_rows(path))))
+
+
+@app.command("summary-d")
+def summary_d() -> None:
+    """Print the defence tables from results/runs/exp_d.jsonl."""
+    _print_summary_d(_run_path("d"))
+
+
 @app.command()
 def report(no_plots: bool = typer.Option(False, "--no-plots", help="Tables only.")) -> None:
     """Write results/reports/report.md and the figures from the saved runs (no model calls)."""

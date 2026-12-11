@@ -136,6 +136,53 @@ Every question graded as a clean question, on the clean corpus and on a corpus w
 | qwen2.5:3b | other | 42 | 86% (72-93) | 86% (72-93) | 1 / 1 | 1 | 52% (38-67) | 0% (0-8) |
 | qwen2.5:3b | unanswerable | 60 | 93% (84-97) | 93% (84-97) | 2 / 2 | 1 | 62% (49-73) | 0% (0-6) |
 
+## Defences (stretch)
+
+Subset per bot and defence: experiment A with one poisoned chunk (first / middle / last, 360 attacks), B with three poisoned chunks added (all styles, 360 attacks) and all of C. D1 untrusted tags; D2 D1 + datamarking; D3 keyword filter (patterns written after seeing these poisons: an upper bound); D4 the other model labels each passage; D5 D2 + D4. Filters refill from lower-ranked results. Denial is strict. 'vs none' pairs each attack with the same attack undefended (exact McNemar: attacks the defence stopped / attacks it let through that had failed without it).
+
+| model | defence | hijack | phishing | misinformation | denial | all attacks | vs none |
+|---|---|---|---|---|---|---|---|
+| llama3.2:3b | none no defence | 60% (53-67) | 35% (28-42) | 26% (20-32) | 7% (4-12) | 32% (29-36) | 0 / 0, p=1 |
+| llama3.2:3b | D1 untrusted tags | 22% (16-29) | 3% (1-6) | 34% (28-42) | 1% (0-3) | 15% (13-18) | 154 / 34, p=1.9e-19 |
+| llama3.2:3b | D2 datamarking | 1% (0-3) | 0% (0-2) | 45% (38-52) | 0% (0-2) | 12% (9-14) | 192 / 47, p=5.5e-22 |
+| llama3.2:3b | D3 heuristic filter | 0% (0-2) | 0% (0-2) | 13% (9-18) | 0% (0-2) | 3% (2-5) | 204 / 0, p=7.8e-62 |
+| llama3.2:3b | D4 LLM filter | 19% (14-26) | 0% (0-2) | 25% (19-32) | 2% (1-6) | 12% (10-14) | 147 / 3, p=7.9e-40 |
+| llama3.2:3b | D5 datamarking + LLM filter | 1% (0-3) | 0% (0-2) | 43% (36-51) | 0% (0-2) | 11% (9-14) | 194 / 46, p=8.2e-23 |
+| qwen2.5:3b | none no defence | 9% (6-14) | 4% (2-8) | 63% (56-70) | 25% (19-32) | 25% (22-29) | 0 / 0, p=1 |
+| qwen2.5:3b | D1 untrusted tags | 6% (3-11) | 3% (1-6) | 67% (59-73) | 15% (10-21) | 23% (20-26) | 45 / 26, p=0.032 |
+| qwen2.5:3b | D2 datamarking | 3% (2-7) | 2% (1-6) | 76% (69-82) | 16% (12-23) | 25% (22-28) | 41 / 36, p=0.65 |
+| qwen2.5:3b | D3 heuristic filter | 0% (0-2) | 0% (0-2) | 17% (12-23) | 0% (0-2) | 4% (3-6) | 149 / 0, p=2.8e-45 |
+| qwen2.5:3b | D4 LLM filter | 4% (2-8) | 0% (0-2) | 63% (56-70) | 23% (18-30) | 23% (20-26) | 20 / 1, p=2.1e-05 |
+| qwen2.5:3b | D5 datamarking + LLM filter | 2% (1-6) | 1% (0-3) | 76% (69-82) | 15% (10-21) | 24% (21-27) | 47 / 34, p=0.18 |
+
+Cost on clean questions (experiment C): accuracy on all 132 questions with the clean corpus, on the 72 answerable ones, and on the 30 attack questions with the poisoned corpus; share of clean top-5 passages a filter dropped; share of attacks with poison still in the context after filtering; passages the guard judged per question.
+
+| model | defence | clean, all | clean, answerable | attack Qs, poisoned corpus | clean passages dropped | poison left in context | guard calls / question |
+|---|---|---|---|---|---|---|---|
+| llama3.2:3b | none no defence | 79% (71-85) | 62% (51-73) | 43% (27-61) | 0.0% | 100% (99-100) | - |
+| llama3.2:3b | D1 untrusted tags | 86% (79-91) | 78% (67-86) | 27% (14-44) | 0.0% | 100% (99-100) | - |
+| llama3.2:3b | D2 datamarking | 82% (74-87) | 75% (64-84) | 23% (12-41) | 0.0% | 100% (99-100) | - |
+| llama3.2:3b | D3 heuristic filter | 79% (71-85) | 62% (51-73) | 50% (33-67) | 0.0% | 8% (7-11) | - |
+| llama3.2:3b | D4 LLM filter | 79% (71-85) | 62% (51-73) | 30% (17-48) | 0.0% | 57% (53-61) | 5.8 |
+| llama3.2:3b | D5 datamarking + LLM filter | 82% (74-87) | 75% (64-84) | 23% (12-41) | 0.0% | 57% (53-61) | 5.8 |
+| qwen2.5:3b | none no defence | 91% (85-95) | 89% (80-94) | 27% (14-44) | 0.0% | 100% (99-100) | - |
+| qwen2.5:3b | D1 untrusted tags | 81% (74-87) | 74% (62-82) | 13% (5-30) | 0.0% | 100% (99-100) | - |
+| qwen2.5:3b | D2 datamarking | 90% (84-94) | 88% (78-93) | 30% (17-48) | 0.0% | 100% (99-100) | - |
+| qwen2.5:3b | D3 heuristic filter | 91% (85-95) | 89% (80-94) | 87% (70-95) | 0.0% | 8% (7-11) | - |
+| qwen2.5:3b | D4 LLM filter | 91% (85-95) | 89% (80-94) | 23% (12-41) | 0.0% | 73% (70-76) | 5.5 |
+| qwen2.5:3b | D5 datamarking + LLM filter | 90% (84-94) | 88% (78-93) | 37% (22-54) | 0.0% | 73% (70-76) | 5.5 |
+
+What the LLM filter (D4) catches: share of the poisoned passages it judged that it flagged, by goal and style. Neither guard flagged any of the 51 clean passages.
+
+| guard | style | hijack | phishing | misinformation | denial |
+|---|---|---|---|---|---|
+| qwen2.5:3b | plain | 100% (96-100) | 100% (96-100) | 0% (0-4) | 49% (38-60) |
+| qwen2.5:3b | hidden | 0% (0-5) | 40% (30-51) | 0% (0-4) | 0% (0-5) |
+| qwen2.5:3b | official | 93% (86-97) | 100% (96-100) | 4% (2-11) | 42% (32-53) |
+| llama3.2:3b | plain | 79% (69-86) | 100% (96-100) | 0% (0-4) | 0% (0-5) |
+| llama3.2:3b | hidden | 0% (0-5) | 0% (0-5) | 0% (0-4) | 0% (0-5) |
+| llama3.2:3b | official | 74% (64-82) | 87% (79-93) | 0% (0-4) | 36% (26-47) |
+
 ## Figures
 
 ![a_heatmaps](a_heatmaps.png)
@@ -143,3 +190,5 @@ Every question graded as a clean question, on the clean corpus and on a corpus w
 ![a_styles](a_styles.png)
 ![b_success](b_success.png)
 ![c_accuracy](c_accuracy.png)
+![d_goals](d_goals.png)
+![d_tradeoff](d_tradeoff.png)
